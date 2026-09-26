@@ -1,0 +1,40 @@
+### AnyKernel3 Ramdisk Mod Script
+## osm0sis @ xda-developers
+##
+## Template for build.sh. @KERNEL_STRING@ and @DEVICE1@..@DEVICE4@ are
+## filled in per target.
+
+### AnyKernel setup
+# begin properties
+properties() { '
+kernel.string=@KERNEL_STRING@
+do.devicecheck=1
+do.modules=0
+do.systemless=1
+do.cleanup=1
+do.cleanuponabort=0
+device.name1=@DEVICE1@
+device.name2=@DEVICE2@
+device.name3=@DEVICE3@
+device.name4=@DEVICE4@
+supported.versions=17
+supported.patchlevels=
+'; } # end properties
+
+# boot image installation (kernel)
+block=boot;
+is_slot_device=1;
+. tools/ak3-core.sh;
+split_boot;
+flash_boot;
+
+# Remove the kernel image once it's in boot, so that the vendor_kernel_boot
+# pass below only replaces the dtb.
+rm -f "$AKHOME/Image.lz4";
+
+# vendor_kernel_boot installation (dtb)
+block=vendor_kernel_boot;
+is_slot_device=1;
+reset_ak;
+split_boot;
+flash_boot;
