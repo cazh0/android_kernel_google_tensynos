@@ -105,17 +105,17 @@ static int do_report_event(void __user *arg)
         static bool post_fs_data_lock = false;
         if (!post_fs_data_lock) {
             post_fs_data_lock = true;
-                pr_info("post-fs-data triggered\n");
-                on_post_fs_data();
-            }
+            pr_info("post-fs-data triggered\n");
+            on_post_fs_data();
+        }
         break;
     }
     case EVENT_BOOT_COMPLETED: {
         static bool boot_complete_lock = false;
         if (!boot_complete_lock) {
             boot_complete_lock = true;
-                pr_info("boot_complete triggered\n");
-                on_boot_completed();
+            pr_info("boot_complete triggered\n");
+            on_boot_completed();
             susfs_start_sdcard_monitor_fn();
         }
         break;
@@ -437,32 +437,32 @@ static int do_manage_mark(void __user *arg)
     }
 
     switch (cmd.operation) {
-    case KSU_MARK_GET: {
+        case KSU_MARK_GET: {
             if (susfs_is_current_proc_no_su()) {
                 ret = 0; // SYSCALL_TRACEPOINT is NOT flagged
             } else {
                 ret = 1; // SYSCALL_TRACEPOINT is flagged
+            }
+            cmd.result = (u32)ret;
+            break;
         }
-        cmd.result = (u32)ret;
-        break;
-    }
-    case KSU_MARK_MARK: {
+        case KSU_MARK_MARK: {
             if (cmd.pid != 0)
                 return ret;
-        break;
-    }
-    case KSU_MARK_UNMARK: {
+            break;
+        }
+        case KSU_MARK_UNMARK: {
             if (cmd.pid != 0)
                 return ret;
-        break;
-    }
-    case KSU_MARK_REFRESH: {
-        break;
-    }
-    default: {
-        pr_err("manage_mark: invalid operation %u\n", cmd.operation);
-        return -EINVAL;
-    }
+            break;
+        }
+        case KSU_MARK_REFRESH: {
+            break;
+        }
+        default: {
+            pr_err("manage_mark: invalid operation %u\n", cmd.operation);
+            return -EINVAL;
+        }
     }
     if (copy_to_user(arg, &cmd, sizeof(cmd))) {
         pr_err("manage_mark: copy_to_user failed\n");
