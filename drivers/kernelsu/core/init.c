@@ -16,13 +16,16 @@
 #include "manager/throne_tracker.h"
 #include "runtime/ksud.h"
 #include "runtime/ksud_boot.h"
-#include "feature/sulog.h"
 #include "supercall/supercall.h"
 #include "ksu.h"
 #include "infra/file_wrapper.h"
 #include "selinux/selinux.h"
 #include "feature/adb_root.h"
 #include "feature/selinux_hide.h"
+#include "feature/module_blacklist.h"
+#include "feature/shell_su_adb_only.h"
+#include "feature/sulog.h"
+#include "infra/symbol_resolver.h"
 #include "hook/setuid_hook.h"
 #include "feature/sucompat.h"
 
@@ -33,11 +36,13 @@
 // Therefore, ksu lkm, which uses gki toolchain, requires this __stack_chk_guard,
 // while those third-party kernel can't provide.
 // Thus, we manually provide it instead of using kernel's
-#if defined(CONFIG_STACKPROTECTOR) &&                                                                                  \
-    (defined(CONFIG_ARM64) && defined(MODULE) && !defined(CONFIG_STACKPROTECTOR_PER_TASK))
+#if defined(CONFIG_STACKPROTECTOR) &&                                          \
+    (defined(CONFIG_ARM64) && defined(MODULE) &&                               \
+     !defined(CONFIG_STACKPROTECTOR_PER_TASK))
 #include <linux/stackprotector.h>
 #include <linux/random.h>
-unsigned long __stack_chk_guard __ro_after_init __attribute__((visibility("hidden")));
+unsigned long __stack_chk_guard __ro_after_init
+    __attribute__((visibility("hidden")));
 
 __attribute__((no_stack_protector)) void __init ksu_setup_stack_chk_guard()
 {
@@ -76,80 +81,96 @@ module_param_named(norc, ksu_no_custom_rc, bool, 0);
 
 int __init kernelsu_init(void)
 {
-#ifdef CONFIG_KSU_DEBUG
-    pr_alert("*************************************************************");
-    pr_alert("**     NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE    **");
-    pr_alert("**                                                         **");
-    pr_alert("**         You are running KernelSU in DEBUG mode          **");
-    pr_alert("**                                                         **");
-    pr_alert("**     NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE    **");
-    pr_alert("*************************************************************");
+#ifdef KSU_MANAGER_PACKAGE
+	pr_info("welcome to KernelSU version " __stringify(KERNEL_SU_VERSION) ", package name " KSU_MANAGER_PACKAGE "\n");
+#else
+	pr_info("welcome to KernelSU version " __stringify(KERNEL_SU_VERSION) "\n");
 #endif
 
-    if (allow_shell) {
-        pr_alert("shell is allowed at init!");
-    }
+#ifdef CONFIG_KSU_DEBUG
+	pr_alert("*************************************************************");
+	pr_alert("**     NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE    **");
+	pr_alert("**                                                         **");
+	pr_alert("**         You are running KernelSU in DEBUG mode          **");
+	pr_alert("**                                                         **");
+	pr_alert("**     NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE    **");
+	pr_alert("*************************************************************");
+#endif
 
-    ksu_cred = prepare_creds();
-    if (!ksu_cred) {
-        pr_err("prepare cred failed!\n");
-        return -ENOSYS;
-    }
+	if (allow_shell) {
+		pr_alert("shell is allowed at init!");
+	}
+
+	ksu_cred = prepare_creds();
+	if (!ksu_cred) {
+		pr_err("prepare cred failed!\n");
+		return -ENOSYS;
+	}
+
+	ksu_init_symbol_resolver();
 
 #ifdef CONFIG_KSU_SUSFS
-    susfs_init();
+	susfs_init();
 #endif // #ifdef KSU_SUSFS
 
-    ksu_feature_init();
+	ksu_module_blacklist_init();
 
-    ksu_supercalls_init();
+	ksu_feature_init();
 
-    ksu_sucompat_init();
+	ksu_supercalls_init();
 
-    ksu_setuid_hook_init();
+	ksu_sucompat_init();
 
-    ksu_sulog_init();
+	ksu_setuid_hook_init();
 
-    ksu_adb_root_init();
+	ksu_sulog_init();
 
-    ksu_selinux_hide_init();
+	ksu_adb_root_init();
 
-    ksu_allowlist_init();
+	ksu_selinux_hide_init();
 
-    ksu_throne_tracker_init();
+	ksu_shell_su_adb_only_init();
 
-    ksu_ksud_init();
+	ksu_allowlist_init();
 
-    ksu_file_wrapper_init();
+	ksu_throne_tracker_init();
 
-    return 0;
+	ksu_ksud_init();
+
+	ksu_file_wrapper_init();
+
+	return 0;
 }
 
 void __exit kernelsu_exit(void)
 {
-    ksu_supercalls_exit();
+	ksu_supercalls_exit();
 
-    ksu_ksud_exit();
+	ksu_ksud_exit();
 
-    // Wait for any in-flight RCU readers (e.g. handler traversing allow_list)
-    synchronize_rcu();
+	// Wait for any in-flight RCU readers (e.g. handler traversing allow_list)
+	synchronize_rcu();
 
-    // Phase 2: Now safe to release data structures
-    ksu_observer_exit();
+	// Phase 2: Now safe to release data structures
+	ksu_observer_exit();
 
-    ksu_throne_tracker_exit();
+	ksu_throne_tracker_exit();
 
-    ksu_allowlist_exit();
+	ksu_allowlist_exit();
 
-    ksu_selinux_hide_exit();
+	ksu_shell_su_adb_only_exit();
 
-    ksu_adb_root_exit();
+	ksu_selinux_hide_exit();
 
-    ksu_sulog_exit();
+	ksu_adb_root_exit();
 
-    ksu_feature_exit();
+	ksu_sulog_exit();
 
-    put_cred(ksu_cred);
+	ksu_feature_exit();
+
+	ksu_module_blacklist_exit();
+
+	put_cred(ksu_cred);
 }
 
 #if NEED_OWN_STACKPROTECTOR
@@ -164,6 +185,6 @@ MODULE_AUTHOR("weishu");
 MODULE_DESCRIPTION("Android KernelSU");
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
-#else
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
 MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 #endif
