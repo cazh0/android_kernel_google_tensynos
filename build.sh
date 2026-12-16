@@ -55,6 +55,10 @@ export ARCH=arm64
 export PATH="$ROOT/toolchains/gcc-14.2.0-nolibc/aarch64-linux/bin:$PATH"
 MAKE=(make -C "$ROOT" O="$OUT" CROSS_COMPILE=aarch64-linux- -j"$(nproc)")
 
+# Stock CP4A version strings: an empty .scmversion stops setlocalversion from
+# appending the git "+" dirty suffix to uname -r / /proc/version.
+: >"$ROOT/.scmversion"
+
 "${MAKE[@]}" "${TARGET}_defconfig"
 "${MAKE[@]}"
 
