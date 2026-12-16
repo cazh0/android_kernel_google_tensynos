@@ -727,12 +727,32 @@ static bool is_ignored_symbol(const char *name, char type)
 		NULL
 	};
 
+	/*
+	 * Name prefixes hidden along with ksu_susfs_prefixes. The list above
+	 * holds upstream's clang names; KernelSU-Next and the NoMount engine
+	 * define more, and the initcall names carry a per-build counter.
+	 */
+	static const char * const ksu_susfs_name_prefixes[] = {
+		"ksu_", "__ksu_", "anon_ksu_", "kernelsu_",
+		"susfs_", "__susfs_",
+		"nm_", "__nm_", "nomount_", "__nomount_",
+		"__initcall__kmod_kernelsu__", "__initcall__kmod_nomount__",
+		NULL
+	};
+
 	const char * const *p;
 
-	if (ksu_susfs_symbol_hide)
+	if (ksu_susfs_symbol_hide) {
+		/* GCC LTO and IPA clones add .lto_priv.N, .constprop.N, .isra.N, ... */
+		size_t len = strcspn(name, ".");
+
 		for (p = ksu_susfs_prefixes; *p; p++)
-			if (!strcmp(name, *p))
+			if (strlen(*p) == len && !strncmp(name, *p, len))
 				return true;
+		for (p = ksu_susfs_name_prefixes; *p; p++)
+			if (!strncmp(name, *p, strlen(*p)))
+				return true;
+	}
 
 	for (p = ignored_symbols; *p; p++)
 		if (!strcmp(name, *p))
