@@ -102,6 +102,7 @@ struct st_susfs_sus_kstat_hlist {
 	struct kstatfs                          spoofed_kstatfs;
 	int                                     spoofed_mnt_id;
 	bool                                    is_fuse;
+	struct path                             pinned_path;
 	struct st_susfs_sus_kstat               info;
 };
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
@@ -148,6 +149,7 @@ struct st_susfs_open_redirect_hlist {
 	unsigned long                           redirected_dev;
 	int                                     spoofed_mnt_id;
 	struct kstatfs                          spoofed_kstatfs;
+	struct path                             pinned_path;
 	struct st_susfs_open_redirect           info;
 	bool                                    reversed_lookup_only;
 };

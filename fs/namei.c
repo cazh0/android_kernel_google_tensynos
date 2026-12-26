@@ -3975,7 +3975,7 @@ static struct file *path_openat(struct nameidata *nd,
 		       (s = open_last_lookups(nd, file, op)) != NULL)
 			;
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-		if (!error && !is_nd_state_root_preset &&
+		if (!error && !is_nd_state_root_preset && nd->path.dentry &&
 			SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(nd->path.dentry->d_inode))
 		{
 			fake_filename = susfs_open_redirect_spoof_do_sys_openat(nd->path.dentry->d_inode);
@@ -5335,7 +5335,7 @@ int vfs_readlink(struct dentry *dentry, char __user *buffer, int buflen)
 		{
 			if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
 				res = susfs_open_redirect_spoof_vfs_readlink(inode, buffer, buflen);
-				if (!res)
+				if (res >= 0)
 					return res;
 			}
 			return inode->i_op->readlink(dentry, buffer, buflen);
@@ -5361,7 +5361,7 @@ int vfs_readlink(struct dentry *dentry, char __user *buffer, int buflen)
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 	if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
 		res = susfs_open_redirect_spoof_vfs_readlink(inode, buffer, buflen);
-		if (!res) {
+		if (res >= 0) {
 			do_delayed_call(&done);
 			return res;
 		}
