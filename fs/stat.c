@@ -111,6 +111,9 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 {
 	struct user_namespace *mnt_userns;
 	struct inode *inode = d_backing_inode(path->dentry);
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	u32 sus_kstat_mask = 0;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
 	memset(stat, 0, sizeof(*stat));
 	stat->result_mask |= STATX_BASIC_STATS;
@@ -138,47 +141,31 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	if (susfs_is_current_app_uid()) {
 		bool is_fuse = false;
-		if (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {
-			stat->mnt_id = real_mount(path->mnt)->mnt_id;
-			if (!is_fuse)
-				stat->result_mask |= STATX_SUS_KSTAT;
-			else
-				stat->result_mask |= STATX_SUS_KSTAT_FUSE;
-		}
+		if (susfs_is_inode_sus_kstat(inode, &is_fuse))
+			sus_kstat_mask = is_fuse ? STATX_SUS_KSTAT_FUSE : STATX_SUS_KSTAT;
+	}
+	if (sus_kstat_mask) {
+		int err = 0;
+
+		if (inode->i_op->getattr)
+			err = inode->i_op->getattr(mnt_userns, path, stat,
+						   request_mask, query_flags);
+		else
+			generic_fillattr(mnt_userns, inode, stat);
+		if (err)
+			return err;
+		/* Why: overlayfs getattr() clears stat, so mark it afterwards. */
+		stat->mnt_id = real_mount(path->mnt)->mnt_id;
+		stat->result_mask |= sus_kstat_mask;
+		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, sus_kstat_mask);
+		return 0;
 	}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
 	if (inode->i_op->getattr)
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	{
-		int err = inode->i_op->getattr(mnt_userns, path, stat,
-				request_mask, query_flags);
-		if (!err) {
-			if (stat->result_mask & STATX_SUS_KSTAT) {
-				susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);
-				return err;
-			}
-			if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {
-				susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);
-				return err;
-			}
-		}
-		return err;
-	}
-	if (stat->result_mask & STATX_SUS_KSTAT) {
-		generic_fillattr(mnt_userns, inode, stat);
-		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);
-		return 0;
-	}
-	if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {
-		generic_fillattr(mnt_userns, inode, stat);
-		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);
-		return 0;
-	}
-#else
 		return inode->i_op->getattr(mnt_userns, path, stat,
 					    request_mask, query_flags);
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+
 	generic_fillattr(mnt_userns, inode, stat);
 	return 0;
 }
