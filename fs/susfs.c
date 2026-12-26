@@ -223,6 +223,34 @@ static void susfs_restore_creds(struct cred *orig_cred) {
 	commit_creds(orig_cred);
 }
 
+static struct fsnotify_group *susfs_pin_group;
+
+static void susfs_free_pin(struct fsnotify_mark *mark) {
+	kfree(mark);
+}
+
+static const struct fsnotify_ops susfs_pin_ops = {
+	.free_mark = susfs_free_pin,
+};
+
+/* Why: unlike a path or inode ref, a mark drops on unlink and umount. */
+static int susfs_pin_inode(struct inode *inode) {
+	struct fsnotify_mark *mark;
+	int err;
+
+	if (IS_ERR(susfs_pin_group))
+		return PTR_ERR(susfs_pin_group);
+
+	mark = kmalloc(sizeof(*mark), GFP_KERNEL);
+	if (!mark)
+		return -ENOMEM;
+
+	fsnotify_init_mark(mark, susfs_pin_group);
+	err = fsnotify_add_inode_mark(mark, inode, 0);
+	fsnotify_put_mark(mark);
+	return err == -EEXIST ? 0 : err;
+}
+
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 DEFINE_STATIC_SRCU(susfs_srcu_sus_path_loop);
@@ -252,6 +280,12 @@ void susfs_add_sus_path(void __user **user_info) {
 	if (!inode || !inode->i_mapping) {
 		SUSFS_LOGE("inode || inode->i_mapping is NULL\n");
 		info.err = -ENOENT;
+		goto out_path_put_path;
+	}
+
+	info.err = susfs_pin_inode(inode);
+	if (info.err) {
+		SUSFS_LOGE("failed pinning '%s'\n", info.target_pathname);
 		goto out_path_put_path;
 	}
 
@@ -888,6 +922,12 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 		goto out_path_put_path;
 	}
 
+	err = susfs_pin_inode(inode);
+	if (err) {
+		SUSFS_LOGE("failed pinning '%s'\n", target_pathname);
+		goto out_path_put_path;
+	}
+
 	if (inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
 		fi = get_fuse_inode(inode);
 		if (!fi || !fi->inode.i_mapping) {
@@ -932,9 +972,6 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 		goto out_path_put_path;
 
 	set_bit(AS_FLAGS_SUS_KSTAT, &inode->i_mapping->flags);
-	/* Pin non-FUSE path so icache reclaim cannot drop AS_FLAGS_SUS_KSTAT. */
-	path_get(&path);
-	new_entry->pinned_path = path;
 	SUSFS_LOGI("marked AS_FLAGS_SUS_KSTAT on pathname: '%s', is_fuse: %d, inode->i_sb->s_dev: %u,  inode->i_ino: %lu, inode->i_mapping->flags: 0x%lx, spoofed_mnt_id: '%d'\n",
 				target_pathname, new_entry->is_fuse, inode->i_sb->s_dev, inode->i_ino, inode->i_mapping->flags, new_entry->spoofed_mnt_id);
 
@@ -1009,8 +1046,6 @@ void susfs_add_sus_kstat(void __user **user_info) {
 			hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, info.target_ino);
 			mutex_unlock(&susfs_mutex_lock_sus_kstat);
 			synchronize_rcu();
-			if (tmp_entry->pinned_path.mnt)
-				path_put(&tmp_entry->pinned_path);
 			kfree(tmp_entry);
 			info.err = 0;
 			goto out_copy_to_user;
@@ -1099,8 +1134,6 @@ void susfs_update_sus_kstat(void __user **user_info) {
 			hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, info.target_ino);
 			mutex_unlock(&susfs_mutex_lock_sus_kstat);
 			synchronize_rcu();
-			if (tmp_entry->pinned_path.mnt)
-				path_put(&tmp_entry->pinned_path);
 			kfree(tmp_entry);
 			info.err = 0;
 			goto out_copy_to_user;
@@ -1556,6 +1589,14 @@ void susfs_add_open_redirect(void __user **user_info) {
 		goto out_path_put_target_path;
 	}
 
+	info.err = susfs_pin_inode(target_inode);
+	if (!info.err)
+		info.err = susfs_pin_inode(redirected_inode);
+	if (info.err) {
+		SUSFS_LOGE("failed pinning '%s' or '%s'\n", info.target_pathname, info.redirected_pathname);
+		goto out_path_put_target_path;
+	}
+
 	new_entry_target = kzalloc(sizeof(struct st_susfs_open_redirect_hlist), GFP_KERNEL);
 	if (!new_entry_target) {
 		info.err = -ENOMEM;
@@ -1611,8 +1652,6 @@ void susfs_add_open_redirect(void __user **user_info) {
 	}
 
 	if (is_first_dup_found) {
-		/* Match the old reverse entry by its old inode and exact pair so shared
-		 * destinations keep sibling entries and changed destinations don't leak. */
 		hash_for_each_possible_safe(OPEN_REDIRECT_HLIST, tmp_entry_redirected, tmp_hlist_node, node, tmp_entry_target->redirected_ino) {
 			if (tmp_entry_redirected->reversed_lookup_only &&
 			    tmp_entry_redirected->target_ino == tmp_entry_target->redirected_ino &&
@@ -1626,13 +1665,6 @@ void susfs_add_open_redirect(void __user **user_info) {
 		}
 	}
 
-	/* Pin both paths for the lifetime of the entries so icache reclaim cannot
-	 * drop AS_FLAGS_OPEN_REDIRECT or allow premature i_ino reuse on /data. */
-	path_get(&target_path);
-	new_entry_target->pinned_path = target_path;
-	path_get(&redirected_path);
-	new_entry_redirected->pinned_path = redirected_path;
-
 	SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
 		new_entry_target->info.target_pathname, new_entry_target->info.redirected_pathname, new_entry_target->target_ino, new_entry_target->redirected_ino, new_entry_target->target_dev, new_entry_target->redirected_dev, new_entry_target->info.uid_scheme, new_entry_target->reversed_lookup_only, new_entry_target->spoofed_mnt_id);
 	SUSFS_LOGI("target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST\n",
@@ -1645,13 +1677,8 @@ void susfs_add_open_redirect(void __user **user_info) {
 	mutex_unlock(&susfs_mutex_lock_open_redirect);
 	if (is_first_dup_found) {
 		synchronize_srcu(&susfs_srcu_open_redirect);
-		if (is_second_dup_found) {
-			if (tmp_entry_redirected->pinned_path.mnt)
-				path_put(&tmp_entry_redirected->pinned_path);
+		if (is_second_dup_found)
 			kfree(tmp_entry_redirected);
-		}
-		if (tmp_entry_target->pinned_path.mnt)
-			path_put(&tmp_entry_target->pinned_path);
 		kfree(tmp_entry_target);
 	}
 	info.err = 0;
@@ -1759,7 +1786,6 @@ int susfs_open_redirect_spoof_do_proc_readlink(struct inode *inode, char *tmp_bu
 		{
 			SUSFS_LOGI("spoof path '%s' to '%s'\n",
 					entry->info.target_pathname, entry->info.redirected_pathname);
-			/* Caller passes PATH_MAX buf and clamps copy_to_user() to buflen. */
 			strscpy(tmp_buf, entry->info.redirected_pathname, SUSFS_MAX_LEN_PATHNAME);
 			srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
 			return 0;
@@ -1797,22 +1823,10 @@ int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned lo
 
 /* sus_map */
 #ifdef CONFIG_KSU_SUSFS_SUS_MAP
-struct st_susfs_sus_map_pin {
-	struct hlist_node node;
-	unsigned long target_ino;
-	dev_t target_dev;
-	struct path pinned_path;
-};
-
-static DEFINE_MUTEX(susfs_mutex_lock_sus_map);
-static DEFINE_HASHTABLE(susfs_sus_map_pin_hlist, 8);
-
 void susfs_add_sus_map(void __user **user_info) {
 	struct st_susfs_sus_map info = {0};
-	struct st_susfs_sus_map_pin *entry, *tmp_entry;
 	struct path path;
 	struct inode *inode = NULL;
-	bool already_pinned = false;
 
 	if (copy_from_user(&info, (struct st_susfs_sus_map __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
@@ -1838,33 +1852,13 @@ void susfs_add_sus_map(void __user **user_info) {
 		goto out_path_put_path;
 	}
 
-	set_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags);
-
-	/* Pin non-FUSE paths so icache reclaim cannot drop AS_FLAGS_SUS_MAP. */
-	if (inode->i_sb->s_magic != FUSE_SUPER_MAGIC) {
-		mutex_lock(&susfs_mutex_lock_sus_map);
-		hash_for_each_possible(susfs_sus_map_pin_hlist, tmp_entry, node, inode->i_ino) {
-			if (tmp_entry->target_ino == inode->i_ino &&
-			    tmp_entry->target_dev == inode->i_sb->s_dev) {
-				already_pinned = true;
-				break;
-			}
-		}
-		if (!already_pinned) {
-			entry = kzalloc(sizeof(*entry), GFP_KERNEL);
-			if (entry) {
-				entry->target_ino = inode->i_ino;
-				entry->target_dev = inode->i_sb->s_dev;
-				path_get(&path);
-				entry->pinned_path = path;
-				hash_add(susfs_sus_map_pin_hlist, &entry->node, entry->target_ino);
-			} else {
-				SUSFS_LOGE("failed to allocate pin for sus_map '%s'\n", info.target_pathname);
-			}
-		}
-		mutex_unlock(&susfs_mutex_lock_sus_map);
+	info.err = susfs_pin_inode(inode);
+	if (info.err) {
+		SUSFS_LOGE("failed pinning '%s'\n", info.target_pathname);
+		goto out_path_put_path;
 	}
 
+	set_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags);
 	SUSFS_LOGI("pathname: '%s', is flagged as AS_FLAGS_SUS_MAP\n", info.target_pathname);
 	info.err = 0;
 out_path_put_path:
@@ -2646,6 +2640,10 @@ static void susfs_run_extra_works(struct work_struct *work) {
 
 /* susfs_init */
 void susfs_init(void) {\
+	susfs_pin_group = fsnotify_alloc_group(&susfs_pin_ops, 0);
+	if (IS_ERR(susfs_pin_group))
+		SUSFS_LOGE("failed to create susfs_pin_group\n");
+
 	SUSFS_LOGI("Initializing susfs_extra_works\n");
 	INIT_WORK(&susfs_extra_works, susfs_run_extra_works);
 	SUSFS_LOGI("susfs is initialized! version: " SUSFS_VERSION " \n");
