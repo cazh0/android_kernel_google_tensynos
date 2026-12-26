@@ -3957,6 +3957,7 @@ static struct file *path_openat(struct nameidata *nd,
 	bool is_nd_state_root_preset = (nd->state & ND_ROOT_PRESET);
 	struct filename *fake_filename = NULL;
 	struct filename *old_name = nd->name;
+	struct inode *inode = NULL;
 #endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 	struct file *file;
 	int error;
@@ -3975,10 +3976,16 @@ static struct file *path_openat(struct nameidata *nd,
 		       (s = open_last_lookups(nd, file, op)) != NULL)
 			;
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-		if (!error && !is_nd_state_root_preset && nd->path.dentry &&
-			SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(nd->path.dentry->d_inode))
+		if (!error)
+			inode = d_inode_rcu(nd->path.dentry);
+		if (!is_nd_state_root_preset &&
+			SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode))
 		{
-			fake_filename = susfs_open_redirect_spoof_do_sys_openat(nd->path.dentry->d_inode);
+			/* Why: the name lookup can sleep, which RCU walk forbids. */
+			if (!(nd->flags & LOOKUP_RCU) || try_to_unlazy(nd))
+				fake_filename = susfs_open_redirect_spoof_do_sys_openat(inode);
+			else
+				error = -ECHILD;
 			if (fake_filename && !IS_ERR(fake_filename)) {
 				const char *new_s = NULL;
 				terminate_walk(nd);
